@@ -1,6 +1,7 @@
 import asyncio
 import sqlite3
 import os
+import json
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, LabeledPrice, PreCheckoutQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from aiogram.filters import Command
@@ -55,12 +56,22 @@ async def cmd_start(message: Message):
     ])
     await message.answer("Добро пожаловать в Rocket Stars! 🚀", reply_markup=keyboard)
 
+# Ловим данные из игры (Mini App)
+@dp.message(F.web_app_data)
+async def handle_web_app_data(message: Message):
+    data = json.loads(message.web_app_data.data)
+    if data.get("action") == "topup":
+        user_states[message.from_user.id] = "waiting_for_amount"
+        await message.answer("💰 Введите сумму в звездах, на которую хотите пополнить баланс (например, 100):")
+
+# Кнопка "Пополнить" в самом боте
 @dp.callback_query(F.data == "buy_stars")
 async def process_buy_stars(callback):
     user_states[callback.from_user.id] = "waiting_for_amount"
-    await callback.message.answer("💰 Введите сумму в звездах (например, 100):")
+    await callback.message.answer("💰 Введите сумму в звездах, на которую хотите пополнить баланс (например, 100):")
     await callback.answer()
 
+# Ловим введенную сумму
 @dp.message(F.text.regexp(r'^\d+$'))
 async def handle_amount(message: Message):
     if user_states.get(message.from_user.id) == "waiting_for_amount":
