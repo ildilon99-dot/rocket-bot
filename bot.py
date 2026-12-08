@@ -4,7 +4,7 @@ import os
 import json
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, LabeledPrice, PreCheckoutQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandStart, CommandObject
 from aiohttp import web
 
 # --- НАСТРОЙКИ ---
@@ -48,7 +48,18 @@ def update_balance(user_id, amount):
 init_db()
 
 # --- БОТ ---
-@dp.message(Command("start"))
+@dp.message(CommandStart(deep_link=True))
+async def cmd_start_deeplink(message: Message, command: CommandObject):
+    # Если перешли по ссылке start=topup
+    if command.args == "topup":
+        user_states[message.from_user.id] = "waiting_for_amount"
+        await message.answer("💰 Введите сумму в звездах, на которую хотите пополнить баланс (например, 100):")
+        return
+    
+    # Если просто start
+    await cmd_start(message)
+
+@dp.message(CommandStart())
 async def cmd_start(message: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🎮 Играть", web_app=WebAppInfo(url=WEBAPP_URL))],
@@ -56,15 +67,6 @@ async def cmd_start(message: Message):
     ])
     await message.answer("Добро пожаловать в Rocket Stars! 🚀", reply_markup=keyboard)
 
-# Ловим данные из игры (Mini App)
-@dp.message(F.web_app_data)
-async def handle_web_app_data(message: Message):
-    data = json.loads(message.web_app_data.data)
-    if data.get("action") == "topup":
-        user_states[message.from_user.id] = "waiting_for_amount"
-        await message.answer("💰 Введите сумму в звездах, на которую хотите пополнить баланс (например, 100):")
-
-# Кнопка "Пополнить" в самом боте
 @dp.callback_query(F.data == "buy_stars")
 async def process_buy_stars(callback):
     user_states[callback.from_user.id] = "waiting_for_amount"
