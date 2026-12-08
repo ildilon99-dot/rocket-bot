@@ -13,7 +13,6 @@ WEBAPP_URL = 'https://ildilon99-dot.github.io/rocket-stars/'
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# Словарь для ожидания ввода суммы
 user_states = {}
 
 # --- БАЗА ДАННЫХ ---
@@ -66,13 +65,10 @@ async def process_buy_stars(callback):
 async def handle_amount(message: Message):
     if user_states.get(message.from_user.id) == "waiting_for_amount":
         amount = int(message.text)
-        
         if amount < 1 or amount > 10000:
             await message.answer("❌ Введите сумму от 1 до 10000 звезд.")
             return
-
         user_states[message.from_user.id] = None
-
         await bot.send_invoice(
             chat_id=message.from_user.id,
             title="Пополнение Rocket Stars",
@@ -93,7 +89,7 @@ async def successful_payment(message: Message):
     update_balance(message.from_user.id, amount)
     await message.answer(f"✅ Успешно оплачено {amount} ⭐!\nБаланс пополнен на {amount} монет.")
 
-# --- API ДЛЯ ИГРЫ (СТАВКИ) ---
+# --- API ДЛЯ ИГРЫ ---
 async def handle_api(request):
     headers = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type'}
     if request.method == 'OPTIONS':
@@ -121,13 +117,13 @@ async def handle_api(request):
             bet_amount = data.get('bet')
             current_bal = get_balance(user_id)
             if current_bal >= bet_amount:
-                update_balance(user_id, -bet_amount) # Списываем ставку
+                update_balance(user_id, -bet_amount)
                 return web.json_response({'success': True, 'new_balance': current_bal - bet_amount}, headers=headers)
             return web.json_response({'success': False, 'error': 'Недостаточно средств'}, headers=headers)
 
         elif action == 'win_bet':
             win_amount = data.get('win')
-            update_balance(user_id, win_amount) # Начисляем выигрыш
+            update_balance(user_id, win_amount)
             return web.json_response({'success': True}, headers=headers)
             
         return web.json_response({'status': 'ok'}, headers=headers)
