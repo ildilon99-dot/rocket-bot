@@ -13,6 +13,9 @@ WEBAPP_URL = 'https://ildilon99-dot.github.io/rocket-stars/'
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
+# Словарь для ожидания ввода суммы
+user_states = {}
+
 # --- БАЗА ДАННЫХ ---
 def init_db():
     conn = sqlite3.connect('game.db')
@@ -55,15 +58,29 @@ async def cmd_start(message: Message):
 
 @dp.callback_query(F.data == "buy_stars")
 async def process_buy_stars(callback):
-    await bot.send_invoice(
-        chat_id=callback.from_user.id,
-        title="Пополнение Rocket Stars",
-        description="Покупка 50 игровых монет",
-        payload="topup_50",
-        currency="XTR",
-        prices=[LabeledPrice(label="Монеты", amount=50)]
-    )
+    user_states[callback.from_user.id] = "waiting_for_amount"
+    await callback.message.answer("💰 Введите сумму в звездах (например, 100):")
     await callback.answer()
+
+@dp.message(F.text.regexp(r'^\d+$'))
+async def handle_amount(message: Message):
+    if user_states.get(message.from_user.id) == "waiting_for_amount":
+        amount = int(message.text)
+        
+        if amount < 1 or amount > 10000:
+            await message.answer("❌ Введите сумму от 1 до 10000 звезд.")
+            return
+
+        user_states[message.from_user.id] = None
+
+        await bot.send_invoice(
+            chat_id=message.from_user.id,
+            title="Пополнение Rocket Stars",
+            description=f"Покупка {amount} игровых монет",
+            payload=f"topup_{amount}",
+            currency="XTR",
+            prices=[LabeledPrice(label="Монеты", amount=amount)]
+        )
 
 @dp.pre_checkout_query()
 async def pre_checkout(query: PreCheckoutQuery):
