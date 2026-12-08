@@ -6,12 +6,14 @@ from aiogram.types import Message, LabeledPrice, PreCheckoutQuery, InlineKeyboar
 from aiogram.filters import Command
 from aiohttp import web
 
+# --- НАСТРОЙКИ ---
 BOT_TOKEN = '9042539456:AAEZKFh3hffivcK-3H91NwJ3l3dLnGiZxrg'
 WEBAPP_URL = 'https://ildilon99-dot.github.io/rocket-stars/'
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
+# --- БАЗА ДАННЫХ ---
 def init_db():
     conn = sqlite3.connect('game.db')
     c = conn.cursor()
@@ -42,6 +44,7 @@ def update_balance(user_id, amount):
 
 init_db()
 
+# --- БОТ ---
 @dp.message(Command("start"))
 async def cmd_start(message: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -49,6 +52,18 @@ async def cmd_start(message: Message):
         [InlineKeyboardButton(text="⭐ Пополнить баланс", callback_data="buy_stars")]
     ])
     await message.answer("Добро пожаловать в Rocket Stars! 🚀", reply_markup=keyboard)
+
+@dp.callback_query(F.data == "buy_stars")
+async def process_buy_stars(callback):
+    await bot.send_invoice(
+        chat_id=callback.from_user.id,
+        title="Пополнение Rocket Stars",
+        description="Покупка 50 игровых монет",
+        payload="topup_50",
+        currency="XTR",
+        prices=[LabeledPrice(label="Монеты", amount=50)]
+    )
+    await callback.answer()
 
 @dp.pre_checkout_query()
 async def pre_checkout(query: PreCheckoutQuery):
@@ -61,6 +76,7 @@ async def successful_payment(message: Message):
     update_balance(message.from_user.id, amount)
     await message.answer(f"✅ Успешно оплачено {amount} ⭐!\nБаланс пополнен на {amount} монет.")
 
+# --- API ДЛЯ ИГРЫ ---
 async def handle_api(request):
     headers = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type'}
     if request.method == 'OPTIONS':
