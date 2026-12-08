@@ -16,11 +16,18 @@ dp = Dispatcher()
 
 user_states = {}
 
-# --- БАЗА ДАННЫХ ---
+# --- БАЗА ДАННЫХ (ПРИНУДИТЕЛЬНЫЙ СБРОС ПРИ СТАРТЕ) ---
 def init_db():
     conn = sqlite3.connect('game.db')
     c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, balance INTEGER DEFAULT 100, username TEXT)''')
+    # Удаляем старую таблицу, чтобы обновить структуру
+    c.execute('''DROP TABLE IF EXISTS users''')
+    # Создаем новую с колонкой username
+    c.execute('''CREATE TABLE IF NOT EXISTS users (
+        user_id INTEGER PRIMARY KEY, 
+        balance INTEGER DEFAULT 100,
+        username TEXT
+    )''')
     conn.commit()
     conn.close()
 
@@ -56,59 +63,81 @@ def save_username(user_id, username):
 
 init_db()
 
-# --- БОТ ---
+# --- КОМАНДА /start ---
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
     if message.from_user.username:
         save_username(message.from_user.id, message.from_user.username)
+        
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🎮 Играть", web_app=WebAppInfo(url=WEBAPP_URL))],
         [InlineKeyboardButton(text="⭐ Пополнить баланс", callback_data="buy_stars")]
     ])
     await message.answer("Добро пожаловать в Rocket Stars! 🚀", reply_markup=keyboard)
 
+# --- АДМИН-КОМАНДА ---
 @dp.message(Command("add"))
 async def admin_add(message: Message):
     if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ Нет доступа")
         return
+        
     try:
         args = message.text.split()
-        username = args[1].replace("@", "")
+        if len(args) != 3:
+            await message.answer("❌ Использование: /add @username 1000")
+            return
+
+        target_username = args[1].replace("@", "").lower()
         amount = int(args[2])
-        
+
         conn = sqlite3.connect('game.db')
         c = conn.cursor()
-        c.execute("SELECT user_id FROM users WHERE LOWER(username) = ?", (username.lower(),))
+        c.execute("SELECT user_id FROM users WHERE LOWER(username) = ?", (target_username,))
         row = c.fetchone()
-        
-        if row:
-            update_balance(row[0], amount)
-            await message.answer(f"✅ Начислено {amount} монет @{username}")
-        else:
-            await message.answer(f"❌ Игрок @{username} не найден. Пусть он нажмет /start.")
         conn.close()
-    except:
-        await message.answer("❌ Ошибка. Используйте: /add @ник 1000")
 
+        if not row:
+            await message.answer(f"❌ Игрок @{target_username} не найден. Попросите его нажать /start в боте.")
+            return
+
+        target_id = row[0]
+        update_balance(target_id, amount)
+        await message.answer(f"✅ Игроку @{target_username} начислено {amount} монет!")
+
+        try:
+            await bot.send_message(target_id, f"🎁 Администратор начислил вам {amount} монет!")
+        except:
+            pass
+
+    except ValueError:
+        await message.answer("❌ Сумма должна быть числом. Пример: /add @username 1000")
+    except Exception as e:
+        await message.answer(f"❌ Ошибка: {e}")
+
+# --- ОПЛАТА ---
 @dp.callback_query(F.data == "buy_stars")
 async def process_buy_stars(callback):
-    await callback.message.answer("💰 Введите сумму в звездах (например, 100):")
+    user_states[callback.from_user.id] = "waiting_for_amount"
+    await callback.message.answer("💰 Введите сумму в звездах, на которую хотите пополнить баланс (например, 100):")
     await callback.answer()
 
 @dp.message(F.text.regexp(r'^\d+$'))
 async def handle_amount(message: Message):
-    amount = int(message.text)
-    if amount < 1 or amount > 10000:
-        await message.answer("❌ Введите сумму от 1 до 10000.")
-        return
-    await bot.send_invoice(
-        chat_id=message.from_user.id,
-        title="Пополнение Rocket Stars",
-        description=f"Покупка {amount} игровых монет",
-        payload=f"topup_{amount}",
-        currency="XTR",
-        prices=[LabeledPrice(label="Монеты", amount=amount)]
-    )
+    if user_states.get(message.from_user.id) == "waiting_for_amount":
+        amount = int(message.text)
+        if amount < 1 or amount > 10000:
+            await message.answer("❌ Введите сумму от 1 до 10000 звезд.")
+            return
+        user_states[message.from_user.id] = None
+        await bot.send_invoice(
+            chat_id=message.from_user.id,
+            title="Пополнение Rocket Stars",
+            description=f"Покупка {amount} игровых монет",
+            payload=f"topup_{amount}",
+            currency="XTR",
+            prices=[LabeledPrice(label="Монеты", amount=amount)]
+        )
 
 @dp.pre_checkout_query()
 async def pre_checkout(query: PreCheckoutQuery):
@@ -116,18 +145,48 @@ async def pre_checkout(query: PreCheckoutQuery):
 
 @dp.message(F.successful_payment)
 async def successful_payment(message: Message):
-    amount = message.successful_payment.total_amount
+    payment = message.successful_payment
+    amount = payment.total_amount
     update_balance(message.from_user.id, amount)
-    await message.answer(f"✅ Оплачено {amount} ⭐! Баланс пополнен.")
+    await message.answer(f"✅ Успешно оплачено {amount} ⭐!\nБаланс пополнен на {amount} монет.")
 
-# --- ВЕБ-СЕРВЕР (чтобы Render не ругался) ---
+# --- API ДЛЯ ИГРЫ ---
 async def handle_api(request):
-    # Заглушка для проверки, что сервер жив
-    return web.Response(text="OK", headers={'Access-Control-Allow-Origin': '*'})
+    headers = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type'}
+    if request.method == 'OPTIONS':
+        return web.Response(headers=headers)
+    try:
+        data = await request.json()
+        action = data.get('action')
+        user_id = data.get('user_id')
+        
+        if action == 'get_balance':
+            return web.json_response({'balance': get_balance(user_id)}, headers=headers)
+            
+        elif action == 'start_bet':
+            bet_amount = data.get('bet')
+            current_bal = get_balance(user_id)
+            if current_bal >= bet_amount:
+                update_balance(user_id, -bet_amount)
+                return web.json_response({'success': True, 'new_balance': current_bal - bet_amount}, headers=headers)
+            return web.json_response({'success': False, 'error': 'Недостаточно средств'}, headers=headers)
 
+        elif action == 'win_bet':
+            win_amount = data.get('win')
+            update_balance(user_id, win_amount)
+            return web.json_response({'success': True}, headers=headers)
+            
+        return web.json_response({'status': 'ok'}, headers=headers)
+    except Exception as e:
+        return web.json_response({'error': str(e)}, status=500, headers=headers)
+
+# --- ВЕБ-СЕРВЕР (для Render) ---
 async def main():
     app = web.Application()
-    app.router.add_route('*', '/{tail:.*}', handle_api)
+    app.router.add_post('/api', handle_api)
+    # Добавляем обработчик для проверки UptimeRobot, чтобы не было 405
+    app.router.add_get('/', lambda r: web.Response(text="OK"))
+    
     runner = web.AppRunner(app)
     await runner.setup()
     
@@ -135,7 +194,8 @@ async def main():
     site = web.TCPSite(runner, '0.0.0.0', port)
     await site.start()
     
-    print(f"Сервер запущен на порту {port}")
+    print(f"✅ Сервер API запущен на порту {port}")
+    print("✅ Бот запущен. Ожидание сообщений...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
