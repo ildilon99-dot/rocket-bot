@@ -2,11 +2,12 @@ import asyncio
 import os
 import random
 import string
+import json
+import aiohttp
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, LabeledPrice, PreCheckoutQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from aiogram.filters import Command, CommandStart, CommandObject
 from aiohttp import web
-import supabase
 
 # --- НАСТРОЙКИ ---
 BOT_TOKEN = '9042539456:AAEZKFh3hffivcK-3H91NwJ3l3dLnGiZxrg'
@@ -18,35 +19,44 @@ SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJ
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
-supabase_client = supabase.create_client(SUPABASE_URL, SUPABASE_KEY)
 
 user_states = {}
 
-# --- ФУНКЦИИ БАЗЫ ДАННЫХ ---
-def get_balance(user_id):
-    try:
-        res = supabase_client.table('users').select('balance').eq('user_id', user_id).execute()
-        if res.data:
-            return res.data[0]['balance']
-        else:
-            # Если нет, создаем с 0
-            supabase_client.table('users').insert({'user_id': user_id, 'balance': 0}).execute()
-            return 0
-    except Exception as e:
-        print(f"Ошибка БД (get): {e}")
+# --- ПРЯМЫЕ ЗАПРОСЫ К SUPABASE (без библиотеки) ---
+async def sb_request(method, table, payload=None, params=None):
+    url = f"{SUPABASE_URL}/rest/v1/{table}"
+    headers = {
+        "apikey": SUPABASE_KEY,
+        "Authorization": f"Bearer {SUPABASE_KEY}",
+        "Content-Type": "application/json",
+        "Prefer": "return=representation"
+    }
+    async with aiohttp.ClientSession() as session:
+        if method == "GET":
+            async with session.get(url, headers=headers, params=params) as resp:
+                return await resp.json()
+        elif method == "POST":
+            async with session.post(url, headers=headers, json=payload) as resp:
+                return await resp.json()
+        elif method == "PATCH":
+            async with session.patch(url, headers=headers, json=payload, params=params) as resp:
+                return await resp.json()
+
+async def get_balance(user_id):
+    res = await sb_request("GET", "users", params={"user_id": f"eq.{user_id}"})
+    if res and len(res) > 0:
+        return res[0]['balance']
+    else:
+        await sb_request("POST", "users", payload={"user_id": user_id, "balance": 0})
         return 0
 
-def update_balance(user_id, amount):
-    try:
-        # Проверяем, есть ли пользователь
-        res = supabase_client.table('users').select('balance').eq('user_id', user_id).execute()
-        if res.data:
-            new_bal = res.data[0]['balance'] + amount
-            supabase_client.table('users').update({'balance': new_bal}).eq('user_id', user_id).execute()
-        else:
-            supabase_client.table('users').insert({'user_id': user_id, 'balance': amount}).execute()
-    except Exception as e:
-        print(f"Ошибка БД (update): {e}")
+async def update_balance(user_id, amount):
+    res = await sb_request("GET", "users", params={"user_id": f"eq.{user_id}"})
+    if res and len(res) > 0:
+        new_bal = res[0]['balance'] + amount
+        await sb_request("PATCH", "users", payload={"balance": new_bal}, params={"user_id": f"eq.{user_id}"})
+    else:
+        await sb_request("POST", "users", payload={"user_id": user_id, "balance": amount})
 
 # --- БОТ ---
 @dp.message(CommandStart(deep_link=True))
@@ -95,96 +105,45 @@ async def pre_checkout(query: PreCheckoutQuery):
 @dp.message(F.successful_payment)
 async def successful_payment(message: Message):
     amount = message.successful_payment.total_amount
-    update_balance(message.from_user.id, amount)
+    await update_balance(message.from_user.id, amount)
     await message.answer(f"✅ Оплачено {amount} ⭐! Баланс пополнен.")
 
 # --- АДМИНКА ---
 @dp.message(Command("add"))
 async def admin_add(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
+    if message.from_user.id != ADMIN_ID: return
     try:
         args = message.text.split()
-        if len(args) != 3:
-            await message.answer("❌ Использование: /add [user_id] [сумма]\nПример: /add 123456789 1000")
-            return
-        
+        if len(args) != 3: return
         target_id = int(args[1])
         amount = int(args[2])
-        update_balance(target_id, amount)
+        await update_balance(target_id, amount)
         await message.answer(f"✅ Пользователю {target_id} начислено {amount} монет!")
-    except Exception as e:
-        await message.answer(f"❌ Ошибка: {e}")
+    except: pass
 
-@dp.message(Command("createpromo"))
-async def admin_create_promo(message: Message):
-    if message.from_user.id != ADMIN_ID:
-        return
-    try:
-        args = message.text.split()
-        if len(args) != 3:
-            await message.answer("❌ Использование: /createpromo [награда] [кол-во активаций]")
-            return
-        
-        reward = int(args[1])
-        uses = int(args[2])
-        code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-        
-        supabase_client.table('promos').insert({'code': code, 'reward': reward, 'uses_left': uses}).execute()
-        await message.answer(f"✅ Промокод создан!\nКод: `{code}`\nНаграда: {reward}\nАктиваций: {uses}")
-    except Exception as e:
-        await message.answer(f"❌ Ошибка: {e}")
-
-# --- API ДЛЯ ИГРЫ (Mini App) ---
+# --- API ДЛЯ ИГРЫ ---
 async def handle_api(request):
     headers = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type'}
-    if request.method == 'OPTIONS':
-        return web.Response(headers=headers)
+    if request.method == 'OPTIONS': return web.Response(headers=headers)
     try:
         data = await request.json()
         action = data.get('action')
         user_id = data.get('user_id')
         
         if action == 'get_balance':
-            bal = get_balance(user_id)
+            bal = await get_balance(user_id)
             return web.json_response({'balance': bal}, headers=headers)
-            
         elif action == 'start_bet':
             bet = data.get('bet')
-            bal = get_balance(user_id)
+            bal = await get_balance(user_id)
             if bal >= bet:
-                update_balance(user_id, -bet)
+                await update_balance(user_id, -bet)
                 return web.json_response({'success': True, 'new_balance': bal - bet}, headers=headers)
             return web.json_response({'success': False, 'error': 'Мало монет'}, headers=headers)
-            
         elif action == 'win_bet':
             win = data.get('win')
-            update_balance(user_id, win)
+            await update_balance(user_id, win)
             return web.json_response({'success': True}, headers=headers)
-            
-        elif action == 'check_promo':
-            code = data.get('code', '').upper()
-            res = supabase_client.table('promos').select('*').eq('code', code).execute()
-            
-            if not res.data:
-                return web.json_response({'success': False, 'msg': 'Такого кода нет'}, headers=headers)
-            
-            promo = res.data[0]
-            if promo['uses_left'] <= 0:
-                return web.json_response({'success': False, 'msg': 'Код больше не работает'}, headers=headers)
-                
-            # Проверяем, использовал ли юзер
-            res_used = supabase_client.table('used_promos').select('*').eq('user_id', user_id).eq('code', code).execute()
-            if res_used.data:
-                return web.json_response({'success': False, 'msg': 'Вы уже вводили этот код'}, headers=headers)
-                
-            # Активируем
-            supabase_client.table('promos').update({'uses_left': promo['uses_left'] - 1}).eq('code', code).execute()
-            supabase_client.table('used_promos').insert({'user_id': user_id, 'code': code}).execute()
-            update_balance(user_id, promo['reward'])
-            
-            return web.json_response({'success': True, 'msg': f'+{promo["reward"]} монет'}, headers=headers)
-            
         return web.json_response({'status': 'ok'}, headers=headers)
     except Exception as e:
         return web.json_response({'error': str(e)}, status=500, headers=headers)
