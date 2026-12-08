@@ -10,6 +10,7 @@ from aiohttp import web
 # --- НАСТРОЙКИ ---
 BOT_TOKEN = '9042539456:AAEZKFh3hffivcK-3H91NwJ3l3dLnGiZxrg'
 WEBAPP_URL = 'https://ildilon99-dot.github.io/rocket-stars/'
+ADMIN_ID = 5729062630  # Твой ID
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -20,7 +21,12 @@ user_states = {}
 def init_db():
     conn = sqlite3.connect('game.db')
     c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, balance INTEGER DEFAULT 100)''')
+    # Добавляем колонку username
+    c.execute('''CREATE TABLE IF NOT EXISTS users (
+        user_id INTEGER PRIMARY KEY, 
+        balance INTEGER DEFAULT 100,
+        username TEXT
+    )''')
     conn.commit()
     conn.close()
 
@@ -45,22 +51,74 @@ def update_balance(user_id, amount):
     conn.commit()
     conn.close()
 
+# Обновляем юзернейм, когда игрок пишет боту
+def update_username(user_id, username):
+    conn = sqlite3.connect('game.db')
+    c = conn.cursor()
+    c.execute("UPDATE users SET username = ? WHERE user_id = ?", (username, user_id))
+    if c.rowcount == 0: # Если юзера нет, создаем
+        c.execute("INSERT INTO users (user_id, balance, username) VALUES (?, 100, ?)", (user_id, username))
+    conn.commit()
+    conn.close()
+
 init_db()
+
+# --- АДМИН-КОМАНДА (/add @username 1000) ---
+@dp.message(Command("add"))
+async def admin_add_balance(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+
+    try:
+        args = message.text.split()
+        if len(args) != 3:
+            await message.answer("❌ Использование: /add @username 1000")
+            return
+
+        target_username = args[1].replace("@", "").lower()
+        amount = int(args[2])
+
+        # Ищем игрока по юзернейму
+        conn = sqlite3.connect('game.db')
+        c = conn.cursor()
+        c.execute("SELECT user_id FROM users WHERE LOWER(username) = ?", (target_username,))
+        row = c.fetchone()
+        conn.close()
+
+        if not row:
+            await message.answer(f"❌ Игрок @{target_username} не найден. Попросите его зайти в бота.")
+            return
+
+        target_id = row[0]
+        update_balance(target_id, amount)
+        await message.answer(f"✅ Игроку @{target_username} начислено {amount} монет!")
+
+        try:
+            await bot.send_message(target_id, f"🎁 Администратор начислил вам {amount} монет!")
+        except:
+            pass
+
+    except (IndexError, ValueError):
+        await message.answer("❌ Ошибка. Используйте: /add @username 1000")
 
 # --- БОТ ---
 @dp.message(CommandStart(deep_link=True))
 async def cmd_start_deeplink(message: Message, command: CommandObject):
-    # Если перешли по ссылке start=topup
+    # Сохраняем ник, если он есть
+    if message.from_user.username:
+        update_username(message.from_user.id, message.from_user.username)
+
     if command.args == "topup":
         user_states[message.from_user.id] = "waiting_for_amount"
         await message.answer("💰 Введите сумму в звездах, на которую хотите пополнить баланс (например, 100):")
         return
-    
-    # Если просто start
     await cmd_start(message)
 
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
+    if message.from_user.username:
+        update_username(message.from_user.id, message.from_user.username)
+
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🎮 Играть", web_app=WebAppInfo(url=WEBAPP_URL))],
         [InlineKeyboardButton(text="⭐ Пополнить баланс", callback_data="buy_stars")]
@@ -73,7 +131,6 @@ async def process_buy_stars(callback):
     await callback.message.answer("💰 Введите сумму в звездах, на которую хотите пополнить баланс (например, 100):")
     await callback.answer()
 
-# Ловим введенную сумму
 @dp.message(F.text.regexp(r'^\d+$'))
 async def handle_amount(message: Message):
     if user_states.get(message.from_user.id) == "waiting_for_amount":
