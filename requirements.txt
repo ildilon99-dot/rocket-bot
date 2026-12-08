@@ -1,3 +1,2 @@
 aiogram
 aiohttp
-supabase==2.3.4
