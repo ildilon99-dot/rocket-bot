@@ -5,9 +5,10 @@ import random
 import string
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, LabeledPrice, PreCheckoutQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandStart, CommandObject
 from aiohttp import web
 
+# --- НАСТРОЙКИ ---
 BOT_TOKEN = '9042539456:AAEZKFh3hffivcK-3H91NwJ3l3dLnGiZxrg'
 WEBAPP_URL = 'https://ildilon99-dot.github.io/rocket-stars/'
 ADMIN_ID = 5729062630
@@ -15,6 +16,9 @@ ADMIN_ID = 5729062630
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
+user_states = {}
+
+# --- БАЗА ДАННЫХ ---
 def init_db():
     conn = sqlite3.connect('game.db')
     c = conn.cursor()
@@ -47,10 +51,20 @@ def update_balance(user_id, amount):
 
 init_db()
 
+# --- КОМАНДЫ БОТА ---
+@dp.message(CommandStart(deep_link=True))
+async def cmd_start_deeplink(message: Message, command: CommandObject):
+    if command.args == "topup":
+        user_states[message.from_user.id] = "waiting_for_amount"
+        await message.answer("💰 Введите сумму в звездах, на которую хотите пополнить баланс (например, 100):")
+        return
+    await cmd_start(message)
+
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🎮 Играть", web_app=WebAppInfo(url=WEBAPP_URL))]
+        [InlineKeyboardButton(text="🎮 Играть", web_app=WebAppInfo(url=WEBAPP_URL))],
+        [InlineKeyboardButton(text="⭐ Пополнить баланс", callback_data="buy_stars")]
     ])
     await message.answer("Добро пожаловать в Rocket Stars! 🚀", reply_markup=keyboard)
 
@@ -60,7 +74,6 @@ async def admin_create_promo(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
     try:
-        # Формат: /createpromo 1000 10 (где 1000 - награда, 10 - количество активаций)
         args = message.text.split()
         if len(args) != 3:
             await message.answer("❌ Использование: /createpromo [награда] [кол-во активаций]\nПример: /createpromo 500 10")
@@ -69,7 +82,6 @@ async def admin_create_promo(message: Message):
         reward = int(args[1])
         uses = int(args[2])
         
-        # Генерируем случайный код из 6 символов
         code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
         
         conn = sqlite3.connect('game.db')
@@ -85,22 +97,26 @@ async def admin_create_promo(message: Message):
 # --- ОПЛАТА ---
 @dp.callback_query(F.data == "buy_stars")
 async def process_buy_stars(callback):
+    user_states[callback.from_user.id] = "waiting_for_amount"
     await callback.message.answer("💰 Введите сумму в звездах (например, 100):")
     await callback.answer()
 
 @dp.message(F.text.regexp(r'^\d+$'))
 async def handle_amount(message: Message):
-    amount = int(message.text)
-    if amount < 1 or amount > 10000:
-        return
-    await bot.send_invoice(
-        chat_id=message.from_user.id,
-        title="Пополнение Rocket Stars",
-        description=f"Покупка {amount} игровых монет",
-        payload=f"topup_{amount}",
-        currency="XTR",
-        prices=[LabeledPrice(label="Монеты", amount=amount)]
-    )
+    if user_states.get(message.from_user.id) == "waiting_for_amount":
+        amount = int(message.text)
+        if amount < 1 or amount > 10000:
+            await message.answer("❌ Введите сумму от 1 до 10000 звезд.")
+            return
+        user_states[message.from_user.id] = None
+        await bot.send_invoice(
+            chat_id=message.from_user.id,
+            title="Пополнение Rocket Stars",
+            description=f"Покупка {amount} игровых монет",
+            payload=f"topup_{amount}",
+            currency="XTR",
+            prices=[LabeledPrice(label="Монеты", amount=amount)]
+        )
 
 @dp.pre_checkout_query()
 async def pre_checkout(query: PreCheckoutQuery):
@@ -112,7 +128,7 @@ async def successful_payment(message: Message):
     update_balance(message.from_user.id, amount)
     await message.answer(f"✅ Оплачено {amount} ⭐! Баланс пополнен.")
 
-# --- API ДЛЯ ИГРЫ (ПРОВЕРКА ПРОМОКОДОВ) ---
+# --- API ДЛЯ ИГРЫ (ПРОВЕРКА ПРОМОКОДОВ И СТАВОК) ---
 async def handle_api(request):
     headers = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type'}
     if request.method == 'OPTIONS':
@@ -130,7 +146,6 @@ async def handle_api(request):
             conn = sqlite3.connect('game.db')
             c = conn.cursor()
             
-            # Проверяем, существует ли код
             c.execute("SELECT reward, uses_left FROM promos WHERE code = ?", (code,))
             promo = c.fetchone()
             
@@ -144,18 +159,16 @@ async def handle_api(request):
                 conn.close()
                 return web.json_response({'success': False, 'msg': 'Этот код больше не работает'}, headers=headers)
                 
-            # Проверяем, не использовал ли игрок этот код
             c.execute("SELECT 1 FROM used_promos WHERE user_id = ? AND code = ?", (user_id, code))
             if c.fetchone():
                 conn.close()
                 return web.json_response({'success': False, 'msg': 'Вы уже вводили этот промокод'}, headers=headers)
                 
-            # Активируем код
+            # Активируем
             c.execute("UPDATE promos SET uses_left = uses_left - 1 WHERE code = ?", (code,))
             c.execute("INSERT INTO used_promos (user_id, code) VALUES (?, ?)", (user_id, code))
             c.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (reward, user_id))
             
-            # Если пользователя нет, создаем
             if c.rowcount == 0:
                 c.execute("INSERT INTO users (user_id, balance) VALUES (?, ?)", (user_id, 100 + reward))
                 
@@ -180,15 +193,20 @@ async def handle_api(request):
     except Exception as e:
         return web.json_response({'error': str(e)}, status=500, headers=headers)
 
+# --- ВЕБ-СЕРВЕР ---
 async def main():
     app = web.Application()
     app.router.add_post('/api', handle_api)
     app.router.add_get('/', lambda r: web.Response(text="OK"))
+    
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.environ.get("PORT", 8080))
     site = web.TCPSite(runner, '0.0.0.0', port)
     await site.start()
+    
+    print(f"✅ Сервер API запущен на порту {port}")
+    print("✅ Бот запущен. Ожидание сообщений...")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
