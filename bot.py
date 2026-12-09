@@ -2,10 +2,9 @@ import asyncio
 import os
 import random
 import string
-import json
 import aiohttp
 from aiogram import Bot, Dispatcher, F
-from aiogram.types import Message, LabeledPrice, PreCheckoutQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
+from aiogram.types import Message, LabeledPrice, PreCheckoutQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, CallbackQuery
 from aiogram.filters import Command, CommandStart, CommandObject
 from aiohttp import web
 
@@ -22,7 +21,7 @@ dp = Dispatcher()
 
 user_states = {}
 
-# --- ПРЯМЫЕ ЗАПРОСЫ К SUPABASE (без библиотеки) ---
+# --- ПРЯМЫЕ ЗАПРОСЫ К SUPABASE ---
 async def sb_request(method, table, payload=None, params=None):
     url = f"{SUPABASE_URL}/rest/v1/{table}"
     headers = {
@@ -61,9 +60,16 @@ async def update_balance(user_id, amount):
 # --- БОТ ---
 @dp.message(CommandStart(deep_link=True))
 async def cmd_start_deeplink(message: Message, command: CommandObject):
-    if command.args == "topup":
-        user_states[message.from_user.id] = "waiting_for_amount"
-        await message.answer("💰 Введите сумму в звездах, на которую хотите пополнить баланс (например, 100):")
+    if command.args and command.args.startswith("withdraw_"):
+        item_name = command.args.replace("withdraw_", "")
+        username = message.from_user.username or "NoUsername"
+        await sb_request("POST", "withdraw_requests", payload={
+            "user_id": message.from_user.id,
+            "username": username,
+            "item_name": item_name,
+            "status": "pending"
+        })
+        await message.answer(f"✅ Заявка на вывод {item_name} создана! Ожидайте, админ выдаст подарок.")
         return
     await cmd_start(message)
 
@@ -106,20 +112,40 @@ async def pre_checkout(query: PreCheckoutQuery):
 async def successful_payment(message: Message):
     amount = message.successful_payment.total_amount
     await update_balance(message.from_user.id, amount)
-    await message.answer(f"✅ Оплачено {amount} ⭐! Баланс пополнен.")
+    
+    # Генерируем промокод
+    code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
+    await sb_request("POST", "promos", payload={'code': code, 'reward': amount, 'uses_left': 1})
+    
+    await message.answer(f"✅ Оплачено {amount} ⭐!\nВаш промокод: `{code}` (введите в игре)")
 
 # --- АДМИНКА ---
-@dp.message(Command("add"))
-async def admin_add(message: Message):
+@dp.message(Command("admin"))
+async def admin_panel(message: Message):
+    if message.from_user.id != ADMIN_ID: return
+    res = await sb_request("GET", "withdraw_requests", params={"status": "eq.pending"})
+    if not res:
+        await message.answer("✅ Нет активных заявок.")
+        return
+    for req in res:
+        text = f"📦 Заявка\n👤 @{req['username']}\n🎁 {req['item_name']}"
+        await message.answer(text)
+
+@dp.message(Command("createpromo"))
+async def admin_create_promo(message: Message):
     if message.from_user.id != ADMIN_ID: return
     try:
         args = message.text.split()
-        if len(args) != 3: return
-        target_id = int(args[1])
-        amount = int(args[2])
-        await update_balance(target_id, amount)
-        await message.answer(f"✅ Пользователю {target_id} начислено {amount} монет!")
-    except: pass
+        if len(args) != 3:
+            await message.answer("❌ Использование: /createpromo [награда] [кол-во]")
+            return
+        reward = int(args[1])
+        uses = int(args[2])
+        code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
+        await sb_request("POST", "promos", payload={'code': code, 'reward': reward, 'uses_left': uses})
+        await message.answer(f"✅ Промокод создан!\nКод: `{code}`\nНаграда: {reward}\nАктиваций: {uses}")
+    except Exception as e:
+        await message.answer(f"❌ Ошибка: {e}")
 
 # --- API ДЛЯ ИГРЫ ---
 async def handle_api(request):
@@ -131,8 +157,7 @@ async def handle_api(request):
         user_id = data.get('user_id')
         
         if action == 'get_balance':
-            bal = await get_balance(user_id)
-            return web.json_response({'balance': bal}, headers=headers)
+            return web.json_response({'balance': await get_balance(user_id)}, headers=headers)
         elif action == 'start_bet':
             bet = data.get('bet')
             bal = await get_balance(user_id)
@@ -141,12 +166,30 @@ async def handle_api(request):
                 return web.json_response({'success': True, 'new_balance': bal - bet}, headers=headers)
             return web.json_response({'success': False, 'error': 'Мало монет'}, headers=headers)
         elif action == 'win_bet':
-            win = data.get('win')
-            await update_balance(user_id, win)
+            await update_balance(user_id, data.get('win'))
             return web.json_response({'success': True}, headers=headers)
+        elif action == 'check_promo':
+            code = data.get('code', '').upper()
+            res = await sb_request("GET", "promos", params={"code": f"eq.{code}"})
+            if not res: return web.json_response({'success': False, 'msg': 'Нет кода'}, headers=headers)
+            promo = res[0]
+            if promo['uses_left'] <= 0: return web.json_response({'success': False, 'msg': 'Код не работает'}, headers=headers)
+            await sb_request("PATCH", "promos", payload={'uses_left': promo['uses_left'] - 1}, params={"code": f"eq.{code}"})
+            await update_balance(user_id, promo['reward'])
+            return web.json_response({'success': True, 'msg': f'+{promo["reward"]} монет'}, headers=headers)
         return web.json_response({'status': 'ok'}, headers=headers)
     except Exception as e:
         return web.json_response({'error': str(e)}, status=500, headers=headers)
+
+# --- ПИНГ ДЛЯ RENDER (чтобы не спал) ---
+async def keep_alive():
+    while True:
+        await asyncio.sleep(600) # Пингуем каждые 10 минут
+        try:
+            async with aiohttp.ClientSession() as session:
+                await session.get("https://rocket-bot-l4m9.onrender.com")
+        except:
+            pass
 
 async def main():
     app = web.Application()
@@ -157,7 +200,11 @@ async def main():
     port = int(os.environ.get("PORT", 8080))
     site = web.TCPSite(runner, '0.0.0.0', port)
     await site.start()
-    print("Сервер запущен!")
+    
+    # Запускаем "пинг" в фоне
+    asyncio.create_task(keep_alive())
+    
+    print("Сервер запущен! Пинг включен.")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
