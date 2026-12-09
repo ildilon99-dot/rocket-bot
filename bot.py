@@ -108,14 +108,16 @@ async def handle_amount(message: Message):
 async def pre_checkout(query: PreCheckoutQuery):
     await query.answer(ok=True)
 
+# --- ОБРАБОТКА ОПЛАТЫ (С ЛОГАМИ) ---
 @dp.message(F.successful_payment)
 async def successful_payment(message: Message):
+    print(f"!!! ПОЛУЧЕНА ОПЛАТА ОТ {message.from_user.id} НА {message.successful_payment.total_amount} ЗВЕЗД !!!")
+    
     amount = message.successful_payment.total_amount
     await update_balance(message.from_user.id, amount)
     
-    # Генерируем промокод
     code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    await sb_request("POST", "promos", payload={'code': code, 'reward': amount, 'uses_left': 1})
+    res = await sb_request("POST", "promos", payload={'code': code, 'reward': amount, 'uses_left': 1})
     
     await message.answer(f"✅ Оплачено {amount} ⭐!\nВаш промокод: `{code}` (введите в игре)")
 
