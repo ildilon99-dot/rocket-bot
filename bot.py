@@ -31,28 +31,34 @@ async def sb_request(method, table, payload=None, params=None):
         "Prefer": "return=representation"
     }
     async with aiohttp.ClientSession() as session:
-        if method == "GET":
-            async with session.get(url, headers=headers, params=params) as resp:
-                return await resp.json()
-        elif method == "POST":
-            async with session.post(url, headers=headers, json=payload) as resp:
-                return await resp.json()
-        elif method == "PATCH":
-            async with session.patch(url, headers=headers, json=payload, params=params) as resp:
-                return await resp.json()
+        try:
+            if method == "GET":
+                async with session.get(url, headers=headers, params=params) as resp:
+                    if resp.status == 200:
+                        return await resp.json()
+                    return []
+            elif method == "POST":
+                async with session.post(url, headers=headers, json=payload) as resp:
+                    if resp.status in [200, 201]:
+                        return await resp.json()
+                    return {"error": await resp.text()}
+            elif method == "PATCH":
+                async with session.patch(url, headers=headers, json=payload, params=params) as resp:
+                    return await resp.json()
+        except Exception as e:
+            print(f"Ошибка запроса к базе: {e}")
+            return []
 
 async def get_balance(user_id):
     res = await sb_request("GET", "users", params={"user_id": f"eq.{user_id}"})
-    if res and len(res) > 0:
-        return res[0]['balance']
-    else:
-        await sb_request("POST", "users", payload={"user_id": user_id, "balance": 0})
-        return 0
+    if res and isinstance(res, list) and len(res) > 0:
+        return res[0].get('balance', 0)
+    return 0
 
 async def update_balance(user_id, amount):
     res = await sb_request("GET", "users", params={"user_id": f"eq.{user_id}"})
-    if res and len(res) > 0:
-        new_bal = res[0]['balance'] + amount
+    if res and isinstance(res, list) and len(res) > 0:
+        new_bal = res[0].get('balance', 0) + amount
         await sb_request("PATCH", "users", payload={"balance": new_bal}, params={"user_id": f"eq.{user_id}"})
     else:
         await sb_request("POST", "users", payload={"user_id": user_id, "balance": amount})
@@ -108,16 +114,13 @@ async def handle_amount(message: Message):
 async def pre_checkout(query: PreCheckoutQuery):
     await query.answer(ok=True)
 
-# --- ОБРАБОТКА ОПЛАТЫ (С ЛОГАМИ) ---
 @dp.message(F.successful_payment)
 async def successful_payment(message: Message):
-    print(f"!!! ПОЛУЧЕНА ОПЛАТА ОТ {message.from_user.id} НА {message.successful_payment.total_amount} ЗВЕЗД !!!")
-    
     amount = message.successful_payment.total_amount
     await update_balance(message.from_user.id, amount)
     
     code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    res = await sb_request("POST", "promos", payload={'code': code, 'reward': amount, 'uses_left': 1})
+    await sb_request("POST", "promos", payload={'code': code, 'reward': amount, 'uses_left': 1})
     
     await message.answer(f"✅ Оплачено {amount} ⭐!\nВаш промокод: `{code}` (введите в игре)")
 
