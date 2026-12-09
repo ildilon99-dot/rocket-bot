@@ -4,7 +4,7 @@ import random
 import string
 import aiohttp
 from aiogram import Bot, Dispatcher, F
-from aiogram.types import Message, LabeledPrice, PreCheckoutQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, CallbackQuery
+from aiogram.types import Message, LabeledPrice, PreCheckoutQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 from aiogram.filters import Command, CommandStart, CommandObject
 from aiohttp import web
 
@@ -18,10 +18,9 @@ SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJ
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
-
 user_states = {}
 
-# --- ПРЯМЫЕ ЗАПРОСЫ К SUPABASE ---
+# --- ЗАПРОСЫ К БАЗЕ ---
 async def sb_request(method, table, payload=None, params=None):
     url = f"{SUPABASE_URL}/rest/v1/{table}"
     headers = {
@@ -34,19 +33,15 @@ async def sb_request(method, table, payload=None, params=None):
         try:
             if method == "GET":
                 async with session.get(url, headers=headers, params=params) as resp:
-                    if resp.status == 200:
-                        return await resp.json()
-                    return []
+                    return await resp.json() if resp.status == 200 else []
             elif method == "POST":
                 async with session.post(url, headers=headers, json=payload) as resp:
-                    if resp.status in [200, 201]:
-                        return await resp.json()
-                    return {"error": await resp.text()}
+                    return await resp.json() if resp.status in [200, 201] else {"error": await resp.text()}
             elif method == "PATCH":
                 async with session.patch(url, headers=headers, json=payload, params=params) as resp:
                     return await resp.json()
         except Exception as e:
-            print(f"Ошибка запроса к базе: {e}")
+            print(f"Ошибка БД: {e}")
             return []
 
 async def get_balance(user_id):
@@ -64,21 +59,6 @@ async def update_balance(user_id, amount):
         await sb_request("POST", "users", payload={"user_id": user_id, "balance": amount})
 
 # --- БОТ ---
-@dp.message(CommandStart(deep_link=True))
-async def cmd_start_deeplink(message: Message, command: CommandObject):
-    if command.args and command.args.startswith("withdraw_"):
-        item_name = command.args.replace("withdraw_", "")
-        username = message.from_user.username or "NoUsername"
-        await sb_request("POST", "withdraw_requests", payload={
-            "user_id": message.from_user.id,
-            "username": username,
-            "item_name": item_name,
-            "status": "pending"
-        })
-        await message.answer(f"✅ Заявка на вывод {item_name} создана! Ожидайте, админ выдаст подарок.")
-        return
-    await cmd_start(message)
-
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -119,22 +99,14 @@ async def successful_payment(message: Message):
     amount = message.successful_payment.total_amount
     await update_balance(message.from_user.id, amount)
     
+    # Создаем код и пишем в базу
     code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    await sb_request("POST", "promos", payload={'code': code, 'reward': amount, 'uses_left': 1})
+    payload = {'code': code, 'reward': amount, 'uses_left': 1}
+    
+    res = await sb_request("POST", "promos", payload=payload)
+    print(f"Создан промокод: {code}. Ответ базы: {res}")
     
     await message.answer(f"✅ Оплачено {amount} ⭐!\nВаш промокод: `{code}` (введите в игре)")
-
-# --- АДМИНКА ---
-@dp.message(Command("admin"))
-async def admin_panel(message: Message):
-    if message.from_user.id != ADMIN_ID: return
-    res = await sb_request("GET", "withdraw_requests", params={"status": "eq.pending"})
-    if not res:
-        await message.answer("✅ Нет активных заявок.")
-        return
-    for req in res:
-        text = f"📦 Заявка\n👤 @{req['username']}\n🎁 {req['item_name']}"
-        await message.answer(text)
 
 @dp.message(Command("createpromo"))
 async def admin_create_promo(message: Message):
@@ -149,11 +121,7 @@ async def admin_create_promo(message: Message):
         code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
         
         res = await sb_request("POST", "promos", payload={'code': code, 'reward': reward, 'uses_left': uses})
-        
-        if isinstance(res, dict) and 'error' in res:
-             await message.answer(f"❌ Ошибка базы: {res['error']}")
-        else:
-             await message.answer(f"✅ Промокод создан!\nКод: `{code}`\nНаграда: {reward}\nАктиваций: {uses}")
+        await message.answer(f"✅ Промокод создан!\nКод: `{code}`\nНаграда: {reward}\nАктиваций: {uses}")
     except Exception as e:
         await message.answer(f"❌ Ошибка: {e}")
 
@@ -191,7 +159,7 @@ async def handle_api(request):
     except Exception as e:
         return web.json_response({'error': str(e)}, status=500, headers=headers)
 
-# --- ПИНГ ДЛЯ RENDER ---
+# --- ПИНГ ---
 async def keep_alive():
     while True:
         await asyncio.sleep(600)
@@ -210,10 +178,8 @@ async def main():
     port = int(os.environ.get("PORT", 8080))
     site = web.TCPSite(runner, '0.0.0.0', port)
     await site.start()
-    
     asyncio.create_task(keep_alive())
-    
-    print("Сервер запущен! Пинг включен.")
+    print("Сервер запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
