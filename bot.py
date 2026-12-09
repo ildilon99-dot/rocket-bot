@@ -9,7 +9,7 @@ from aiogram.filters import Command, CommandStart, CommandObject
 from aiohttp import web
 
 # --- НАСТРОЙКИ ---
-BOT_TOKEN = '9042539456:AAEZKFh3hffivcK-3H91NwJ3l3dLnGiZxrg'
+BOT_TOKEN = '9042539456:AAHkjfMK0JAFcRPFco5gEXwvf_zIi4FqJ9g'
 WEBAPP_URL = 'https://ildilon99-dot.github.io/rocket-stars/'
 ADMIN_ID = 5729062630
 
