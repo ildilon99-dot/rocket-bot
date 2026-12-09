@@ -143,7 +143,6 @@ async def admin_create_promo(message: Message):
         uses = int(args[2])
         code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
         
-        # Отправляем в базу и ждем ответ
         res = await sb_request("POST", "promos", payload={'code': code, 'reward': reward, 'uses_left': uses})
         
         if isinstance(res, dict) and 'error' in res:
