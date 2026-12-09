@@ -142,8 +142,14 @@ async def admin_create_promo(message: Message):
         reward = int(args[1])
         uses = int(args[2])
         code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-        await sb_request("POST", "promos", payload={'code': code, 'reward': reward, 'uses_left': uses})
-        await message.answer(f"✅ Промокод создан!\nКод: `{code}`\nНаграда: {reward}\nАктиваций: {uses}")
+        
+        # Отправляем в базу и ждем ответ
+        res = await sb_request("POST", "promos", payload={'code': code, 'reward': reward, 'uses_left': uses})
+        
+        if isinstance(res, dict) and 'error' in res:
+             await message.answer(f"❌ Ошибка базы: {res['error']}")
+        else:
+             await message.answer(f"✅ Промокод создан!\nКод: `{code}`\nНаграда: {reward}\nАктиваций: {uses}")
     except Exception as e:
         await message.answer(f"❌ Ошибка: {e}")
 
@@ -181,10 +187,10 @@ async def handle_api(request):
     except Exception as e:
         return web.json_response({'error': str(e)}, status=500, headers=headers)
 
-# --- ПИНГ ДЛЯ RENDER (чтобы не спал) ---
+# --- ПИНГ ДЛЯ RENDER ---
 async def keep_alive():
     while True:
-        await asyncio.sleep(600) # Пингуем каждые 10 минут
+        await asyncio.sleep(600)
         try:
             async with aiohttp.ClientSession() as session:
                 await session.get("https://rocket-bot-l4m9.onrender.com")
@@ -201,7 +207,6 @@ async def main():
     site = web.TCPSite(runner, '0.0.0.0', port)
     await site.start()
     
-    # Запускаем "пинг" в фоне
     asyncio.create_task(keep_alive())
     
     print("Сервер запущен! Пинг включен.")
