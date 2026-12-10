@@ -18,7 +18,6 @@ bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 user_states = {}
 
-# --- ЗАПРОСЫ К БАЗЕ ---
 async def sb_request(method, table, payload=None, params=None):
     url = f"{SUPABASE_URL}/rest/v1/{table}"
     headers = {
@@ -39,7 +38,6 @@ async def sb_request(method, table, payload=None, params=None):
                 async with session.patch(url, headers=headers, json=payload, params=params) as resp:
                     return await resp.json()
         except Exception as e:
-            print(f"Ошибка БД: {e}")
             return []
 
 async def update_balance(user_id, amount):
@@ -50,7 +48,6 @@ async def update_balance(user_id, amount):
     else:
         await sb_request("POST", "users", payload={"user_id": user_id, "balance": amount})
 
-# --- БОТ ---
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -90,9 +87,8 @@ async def pre_checkout(query: PreCheckoutQuery):
 async def successful_payment(message: Message):
     amount = message.successful_payment.total_amount
     await update_balance(message.from_user.id, amount)
-    await message.answer(f"✅ Оплачено {amount} ⭐!\nБаланс пополнен. Зайдите в игру, чтобы увидеть монеты.")
+    await message.answer(f"✅ Оплачено {amount} ⭐!\nБаланс пополнен.")
 
-# --- ПИНГ ---
 async def keep_alive():
     while True:
         await asyncio.sleep(600)
