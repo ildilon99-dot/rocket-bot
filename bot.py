@@ -59,6 +59,21 @@ async def update_balance(user_id, amount):
         await sb_request("POST", "users", payload={"user_id": user_id, "balance": amount})
 
 # --- БОТ ---
+@dp.message(CommandStart(deep_link=True))
+async def cmd_start_deeplink(message: Message, command: CommandObject):
+    if command.args and command.args.startswith("withdraw_"):
+        item_name = command.args.replace("withdraw_", "")
+        username = message.from_user.username or "NoUsername"
+        await sb_request("POST", "withdraw_requests", payload={
+            "user_id": message.from_user.id,
+            "username": username,
+            "item_name": item_name,
+            "status": "pending"
+        })
+        await message.answer(f"✅ Заявка на вывод {item_name} создана! Ожидайте, админ выдаст подарок.")
+        return
+    await cmd_start(message)
+
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -99,14 +114,21 @@ async def successful_payment(message: Message):
     amount = message.successful_payment.total_amount
     await update_balance(message.from_user.id, amount)
     
-    # Создаем код и пишем в базу
     code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    payload = {'code': code, 'reward': amount, 'uses_left': 1}
-    
-    res = await sb_request("POST", "promos", payload=payload)
-    print(f"Создан промокод: {code}. Ответ базы: {res}")
+    await sb_request("POST", "promos", payload={'code': code, 'reward': amount, 'uses_left': 1})
     
     await message.answer(f"✅ Оплачено {amount} ⭐!\nВаш промокод: `{code}` (введите в игре)")
+
+@dp.message(Command("admin"))
+async def admin_panel(message: Message):
+    if message.from_user.id != ADMIN_ID: return
+    res = await sb_request("GET", "withdraw_requests", params={"status": "eq.pending"})
+    if not res:
+        await message.answer("✅ Нет активных заявок.")
+        return
+    for req in res:
+        text = f"📦 Заявка\n👤 @{req['username']}\n🎁 {req['item_name']}"
+        await message.answer(text)
 
 @dp.message(Command("createpromo"))
 async def admin_create_promo(message: Message):
@@ -150,16 +172,25 @@ async def handle_api(request):
             code = data.get('code', '').upper()
             res = await sb_request("GET", "promos", params={"code": f"eq.{code}"})
             if not res: return web.json_response({'success': False, 'msg': 'Нет кода'}, headers=headers)
+            
             promo = res[0]
             if promo['uses_left'] <= 0: return web.json_response({'success': False, 'msg': 'Код не работает'}, headers=headers)
+            
+            used = await sb_request("GET", "used_promos", params={"user_id": f"eq.{user_id}", "code": f"eq.{code}"})
+            if used and len(used) > 0:
+                return web.json_response({'success': False, 'msg': 'Вы уже вводили этот код'}, headers=headers)
+
             await sb_request("PATCH", "promos", payload={'uses_left': promo['uses_left'] - 1}, params={"code": f"eq.{code}"})
+            await sb_request("POST", "used_promos", payload={'user_id': user_id, 'code': code})
             await update_balance(user_id, promo['reward'])
-            return web.json_response({'success': True, 'msg': f'+{promo["reward"]} монет'}, headers=headers)
+            
+            return web.json_response({'success': True, 'reward': promo['reward'], 'msg': f'+{promo["reward"]} монет'}, headers=headers)
+            
         return web.json_response({'status': 'ok'}, headers=headers)
     except Exception as e:
         return web.json_response({'error': str(e)}, status=500, headers=headers)
 
-# --- ПИНГ ---
+# --- ПИНГ ДЛЯ RENDER ---
 async def keep_alive():
     while True:
         await asyncio.sleep(600)
@@ -178,8 +209,10 @@ async def main():
     port = int(os.environ.get("PORT", 8080))
     site = web.TCPSite(runner, '0.0.0.0', port)
     await site.start()
+    
     asyncio.create_task(keep_alive())
-    print("Сервер запущен!")
+    
+    print("Сервер запущен! Пинг включен.")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
