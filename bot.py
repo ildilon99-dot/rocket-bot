@@ -1,11 +1,9 @@
 import asyncio
 import os
-import random
-import string
 import aiohttp
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import Message, LabeledPrice, PreCheckoutQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-from aiogram.filters import Command, CommandStart, CommandObject
+from aiogram.filters import Command, CommandStart
 from aiohttp import web
 
 # --- НАСТРОЙКИ ---
@@ -44,12 +42,6 @@ async def sb_request(method, table, payload=None, params=None):
             print(f"Ошибка БД: {e}")
             return []
 
-async def get_balance(user_id):
-    res = await sb_request("GET", "users", params={"user_id": f"eq.{user_id}"})
-    if res and isinstance(res, list) and len(res) > 0:
-        return res[0].get('balance', 0)
-    return 0
-
 async def update_balance(user_id, amount):
     res = await sb_request("GET", "users", params={"user_id": f"eq.{user_id}"})
     if res and isinstance(res, list) and len(res) > 0:
@@ -59,21 +51,6 @@ async def update_balance(user_id, amount):
         await sb_request("POST", "users", payload={"user_id": user_id, "balance": amount})
 
 # --- БОТ ---
-@dp.message(CommandStart(deep_link=True))
-async def cmd_start_deeplink(message: Message, command: CommandObject):
-    if command.args and command.args.startswith("withdraw_"):
-        item_name = command.args.replace("withdraw_", "")
-        username = message.from_user.username or "NoUsername"
-        await sb_request("POST", "withdraw_requests", payload={
-            "user_id": message.from_user.id,
-            "username": username,
-            "item_name": item_name,
-            "status": "pending"
-        })
-        await message.answer(f"✅ Заявка на вывод {item_name} создана! Ожидайте, админ выдаст подарок.")
-        return
-    await cmd_start(message)
-
 @dp.message(CommandStart())
 async def cmd_start(message: Message):
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
@@ -115,44 +92,7 @@ async def successful_payment(message: Message):
     await update_balance(message.from_user.id, amount)
     await message.answer(f"✅ Оплачено {amount} ⭐!\nБаланс пополнен. Зайдите в игру, чтобы увидеть монеты.")
 
-# --- АДМИНКА (Вывод) ---
-@dp.message(Command("admin"))
-async def admin_panel(message: Message):
-    if message.from_user.id != ADMIN_ID: return
-    res = await sb_request("GET", "withdraw_requests", params={"status": "eq.pending"})
-    if not res:
-        await message.answer("✅ Нет активных заявок.")
-        return
-    for req in res:
-        text = f"📦 Заявка\n👤 @{req['username']}\n🎁 {req['item_name']}"
-        await message.answer(text)
-
-# --- API ДЛЯ ИГРЫ ---
-async def handle_api(request):
-    headers = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type'}
-    if request.method == 'OPTIONS': return web.Response(headers=headers)
-    try:
-        data = await request.json()
-        action = data.get('action')
-        user_id = data.get('user_id')
-        
-        if action == 'get_balance':
-            return web.json_response({'balance': await get_balance(user_id)}, headers=headers)
-        elif action == 'start_bet':
-            bet = data.get('bet')
-            bal = await get_balance(user_id)
-            if bal >= bet:
-                await update_balance(user_id, -bet)
-                return web.json_response({'success': True, 'new_balance': bal - bet}, headers=headers)
-            return web.json_response({'success': False, 'error': 'Мало монет'}, headers=headers)
-        elif action == 'win_bet':
-            await update_balance(user_id, data.get('win'))
-            return web.json_response({'success': True}, headers=headers)
-        return web.json_response({'status': 'ok'}, headers=headers)
-    except Exception as e:
-        return web.json_response({'error': str(e)}, status=500, headers=headers)
-
-# --- ПИНГ ДЛЯ RENDER ---
+# --- ПИНГ ---
 async def keep_alive():
     while True:
         await asyncio.sleep(600)
@@ -164,7 +104,6 @@ async def keep_alive():
 
 async def main():
     app = web.Application()
-    app.router.add_post('/api', handle_api)
     app.router.add_get('/', lambda r: web.Response(text="OK"))
     runner = web.AppRunner(app)
     await runner.setup()
@@ -173,8 +112,6 @@ async def main():
     await site.start()
     
     asyncio.create_task(keep_alive())
-    
-    print("Сервер запущен! Пинг включен.")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
